@@ -39,7 +39,7 @@ LLM_FILES = [
     ),
     (
         "sarashina2.2-3b-instruct-v0.1-3.4B-Q4_K_M.gguf",
-        "https://huggingface.co/sbintuitions/sarashina2.2-3b-instruct-v0.1-gguf/resolve/main/sarashina2.2-3b-instruct-v0.1-3.4B-Q4_K_M.gguf",
+        "https://huggingface.co/neody/sarashina2.2-3b-instruct-v0.1-gguf/resolve/main/sarashina2.2-3b-instruct-v0.1-3.4B-Q4_K_M.gguf?download=true",
         False,
     ),
 ]
