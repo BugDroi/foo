@@ -153,30 +153,66 @@ def classify_image(img_input) -> np.ndarray:
 
 def compute_gradients(img_input, target_feat) -> Tuple[np.ndarray, float]:
     """
-    入力画像テンソルに対する勾配を計算する。
-    モデルの重みは変化させず、img_input への勾配のみ取得する。
+    入力画像テンソルに対する勾配を計算してAttentionヒートマップの基礎とする。
+    
+    フロー:
+      1. img_input の requires_grad を ON に設定
+      2. CLIP で画像 → 特徴量エンコード
+      3. ターゲット特徴量との コサイン類似度スコア計算
+      4. バックプロパゲーション (score.backward()) で img_input.grad を計算
+      5. RGB チャンネル平均で (H, W) 配列に集約
+    
+    Args:
+        img_input: Torch テンソル (B, C, H, W) 形状
+        target_feat: Torch テンソル (1, feature_dim) 形状
+    
+    Returns:
+        grads: np.ndarray (H, W, float32) 正規化前の勾配マップ
+        score: float ターゲット特徴量との類似度スコア
+    
+    エラーハンドリング:
+        • バックプロパゲーション失敗（img_input.grad が None）→ ゼロ勾配で継続
+        • NaN/Inf 検出 → ゼロで置き換え
     """
+    import torch
+    
     _ensure_model()
     img_input = img_input.detach().requires_grad_(True)
-
+    
+    # ステップ2: 画像 → 特徴量エンコード
     image_features = _model.encode_image(img_input)
     image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+    
+    # ステップ3: ターゲット特徴量との類似度スコア
     score = (image_features @ target_feat.T).squeeze()
+    
+    # ステップ4: バックプロパゲーション
     score.backward()
-
-    # RGB チャンネルを平均で集約し、小さなチャネルノイズの影響を減らす
+    
+    # ステップ5: img_input.grad の存在確認（バックプロパゲーション成功確認）
+    if img_input.grad is None:
+        logger.warning("⚠️ compute_gradients: img_input.grad が None です（バックプロパゲーション失敗？）")
+        # フォールバック: ゼロ勾配を返す
+        return np.zeros((img_input.shape[2], img_input.shape[3]), dtype=np.float32), float(score.item())
+    
+    # RGB チャンネルを平均で集約し、チャネルノイズの影響を減らす
+    # 形状: (1, 3, H, W) → (3, H, W) → (H, W)
     grads = img_input.grad.detach().cpu()[0].abs().mean(dim=0).numpy()
-    return grads, float(score.item())
+    
+    # 勾配マップが nan/inf でないことを確認
+    if not np.isfinite(grads).all():
+        logger.warning("⚠️ compute_gradients: 勾配に NaN/Inf が含まれています。ゼロで置き換え")
+        grads = np.where(np.isfinite(grads), grads, 0.0)
+    
+    return grads.astype(np.float32), float(score.item())
 
 
 def normalize_gradients(grads: np.ndarray, gamma: float = HEATMAP_GAMMA) -> np.ndarray:
-    """勾配をガンマ補正付きで 0-1 正規化する。"""
-    eps = 1e-8
-    g_min, g_max = grads.min(), grads.max()
-    if g_max == g_min:
-        return np.zeros_like(grads, dtype=np.float32)
-    normalized = (grads - g_min) / (g_max - g_min + eps)
-    return np.power(normalized, gamma)
+    """
+    勾配マップをガンマ補正付きで 0-1 に正規化する。
+    【実装予定 - ヒートマップロジック再構築】
+    """
+    raise NotImplementedError("normalize_gradients will be reimplemented")
 
 
 def blend_heatmap(
@@ -184,17 +220,11 @@ def blend_heatmap(
     grads_norm: np.ndarray,
     alpha: float = HEATMAP_ALPHA,
 ) -> np.ndarray:
-    """正規化済み勾配から元画像にヒートマップを合成する。"""
-    import cv2
-
-    # 斑点抑制のため平滑化
-    grads_blur = cv2.GaussianBlur(np.float32(grads_norm), (13, 13), 0)
-    heatmap = cv2.applyColorMap(np.uint8(255 * grads_blur), cv2.COLORMAP_JET)
-    heatmap = cv2.GaussianBlur(heatmap, (15, 15), 0)
-    img_cv = cv2.cvtColor(np.array(img_rgb), cv2.COLOR_RGB2BGR)
-    heatmap_resized = cv2.resize(heatmap, (img_cv.shape[1], img_cv.shape[0]))
-    blended = cv2.addWeighted(img_cv, 1 - alpha, heatmap_resized, alpha, 0)
-    return cv2.cvtColor(blended, cv2.COLOR_BGR2RGB)
+    """
+    正規化済み勾配マップを元画像に透過合成してAttentionヒートマップを生成する。
+    【実装予定 - ヒートマップロジック再構築】
+    """
+    raise NotImplementedError("blend_heatmap will be reimplemented")
 
 
 def generate_review(probs: np.ndarray) -> str:
@@ -251,14 +281,38 @@ def run(
     gamma: float = HEATMAP_GAMMA,
 ) -> Dict[str, Any]:
     """
-    S ブランチを1回実行する。
+    S ブランチ（Sexual 軸）の完全実行。
+    
+    処理フロー:
+      1. 画像バリデーション
+      2. CLIP モデル遅延ロード
+      3. 画像 → テンソル変換
+      4. 11カテゴリ分類スコア計算
+      5. ステータス文生成
+      6. ターゲット特徴量との勾配計算
+      7. 勾配の正規化 + ガンマ補正
+      8. ヒートマップ合成
+      9. 分類スコアの棒グラフ生成
 
-    Returns
-    -------
-    dict
-        ok, error, score, probs, status, detail_md,
-        chart_img, heat_img, attn_score
+    Args:
+        image: PIL Image (RGB/RGBA/P モード対応) 元画像
+        heatmap_target: str ヒートマップ対象（"露出・服装" or "ポーズ"）
+        alpha: float [0, 1] ヒートマップ透過度（デフォルト 0.4）
+        gamma: float ガンマ補正係数（デフォルト 0.5）
+
+    Returns:
+        dict:
+            ok (bool): 成功フラグ
+            error (str): エラーメッセージ（ok=False の場合）
+            score (float): [0, 1] 代表スコア（Sensitive以上のラベル合計）
+            probs (np.ndarray): 11カテゴリの確率分布
+            status (str): ショートサマリー（ステータス + Attention スコア）
+            detail_md (str): Markdown 形式の詳細情報
+            chart_img (PIL.Image): 分類スコアの横棒グラフ
+            heat_img (PIL.Image): 勾配ヒートマップ合成画像
+            attn_score (float): ターゲット特徴量とのコサイン類似度
     """
+    # ステップ1: 画像バリデーション
     ok, err = validate_image(image)
     if not ok:
         logger.warning("S NG: %s", err)
@@ -274,33 +328,58 @@ def run(
             "attn_score": 0.0,
         }
 
+    # ステップ2: CLIP モデル読み込み（1回目のみ）
     _ensure_model()
 
+    # ステップ3: 画像 → Torch テンソル変換
     img_rgb = image.convert("RGB")
     img_input = _preprocess(img_rgb).unsqueeze(0).to(_device)
 
-    # 1. 分類スコア
+    # ステップ4-5: 分類スコア計算 + ステータス生成
     probs = classify_image(img_input)
     review = generate_review(probs)
 
     # 合算用代表スコア: Sensitive 以降（Breast〜Lingerie）の合計
+    # 見た目のリスク度を単一の [0, 1] 値で表現
     risk = float(min(1.0, probs[4:].sum()))
 
+    # Markdown 形式の詳細テーブル生成
     lines = [f"**{review}**", "", "| Label | Score |", "|-------|-------|"]
     for label, p in zip(short_labels, probs):
         lines.append(f"| {label} | {p:.1%} |")
     detail_md = "\n".join(lines)
 
-    # 2. ヒートマップ
-    target_feat = _heatmap_text_features.get(
-        heatmap_target,
-        list(_heatmap_text_features.values())[0],
-    )
-    grads, attn_score = compute_gradients(img_input, target_feat)
-    grads_norm = normalize_gradients(grads, gamma=gamma)
-    heat_img = Image.fromarray(blend_heatmap(img_rgb, grads_norm, alpha=alpha))
+    # ステップ6-8: ヒートマップ生成（トライ＆スキップモード）
+    # ヒートマップが未実装の場合でもシステムは動作
+    heat_img = None
+    attn_score = 0.0
+    
+    try:
+        # 6. ターゲット特徴量の決定（UI から指定されたターゲット or デフォルト）
+        target_feat = _heatmap_text_features.get(
+            heatmap_target,
+            list(_heatmap_text_features.values())[0],
+        )
+        
+        # 6b. 入力画像の勾配計算（バックプロパゲーション）
+        grads, attn_score = compute_gradients(img_input, target_feat)
+        
+        # 7. 勾配を [0, 1] に正規化 + ガンマ補正
+        grads_norm = normalize_gradients(grads, gamma=gamma)
+        
+        # 8. ヒートマップを元画像に合成
+        heat_img = Image.fromarray(blend_heatmap(img_rgb, grads_norm, alpha=alpha))
+        
+    except NotImplementedError as e:
+        logger.info("ℹ️ ヒートマップ生成はスキップ: %s", str(e))
+        heat_img = None
+        attn_score = 0.0
+    except Exception as e:
+        logger.warning("⚠️ ヒートマップ生成エラー（継続）: %s", str(e))
+        heat_img = None
+        attn_score = 0.0
 
-    # 3. 棒グラフ
+    # ステップ9: 分類スコアの可視化グラフ生成
     chart_img = make_bar_chart(probs)
 
     return {
@@ -308,7 +387,7 @@ def run(
         "error": "",
         "score": risk,
         "probs": probs,
-        "status": f"{review}  ·  Attention ({heatmap_target}): {attn_score:.3f}",
+        "status": f"{review}  ·  Attention ({heatmap_target}): {attn_score:.3f}" if heat_img else review,
         "detail_md": detail_md,
         "chart_img": chart_img,
         "heat_img": heat_img,

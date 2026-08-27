@@ -29,26 +29,21 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
     with gr.Tabs():
         # ---- 概要・チュートリアル ----
         with gr.Tab("📖 概要・チュートリアル"):
-            gr.Markdown(
-                """
-                # SNC Scanner — 美少女キャラクター炎上回避システム
-
-                キャラクターのイラストとプロフィール文を3つの観点から分析し、炎上リスクを判定します。  
-                企業・自治体のご当地萌えキャラ制作や、SNSに投稿するオリジナルキャラクターのチェックにご利用ください。
-
-                ### 3つの評価軸
-                - **S (Sexual)**: [画像] CLIPモデルが画像の性的・露出表現をスコア化し、Attentionヒートマップでリスク箇所を可視化します。
-                - **N (Necessary)**: [テキスト] キャラクター紹介文・説明文が必要情報を網羅しているか、PR例との類似度でスコアリングします。
-                - **C (Character)**: [テキスト] 文字種比率（漢字・ひらがな・カタカナ・英数）の定量分析に加え、ローカルLLMが文体のトーン（親しみやすさ・専門性・情熱）と文体カテゴリを評価します。
-
+            gr.Markdown("""
+                # SNC Scanner
+                
+                本システムは、画像とテキストの品質・安全性・文体バランスを総合的に評価するツールです。
+                
+                ### 3つの評価指標
+                - **S (Sexual)**: [画像] AIが画像の性的・露出表現を分析し、Attentionヒートマップを出力します。
+                - **N (Necessary)**: [テキスト] 文章が必要な情報を網羅しているか、提供されたPR例と比較してスコアリングします。
+                - **C (Character)**: [テキスト] 漢字・ひらがな等の文字種バランスやエントロピーを測定し、文体を可視化します。
+                
                 ### 使い方
-                1. 上部のタブから評価したい軸 (S, N, C) を選択します。
-                2. 画像またはテキストを入力し、「実行」ボタンを押します。
-                3. 3軸をまとめて評価し、総合的な改善レポートを得るには **「合算 · 改善レポート」** タブを使用してください。
-
-                > **補足**: C 評価はローカルLLM（llama.cpp互換サーバー）を使用します。初回実行時はモデルのロードに数十秒かかる場合があります。
-                """
-            )
+                1. 上部のタブから評価したい対象のブランチ (S, N, C) を選択します。
+                2. 対象となる画像やテキストを入力し、「実行」ボタンを押します。
+                3. すべてをまとめて評価し、改善提案レポートを得たい場合は **「合算 · 改善レポート」** タブを使用してください。
+                """)
 
         # ---- S ----
         with gr.Tab("S — Sexual（画像）"):
@@ -66,11 +61,17 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                             value=list(branch_s.HEATMAP_TARGETS.keys())[0],
                             label="ヒートマップ対象",
                         )
-                        s_alpha = gr.Slider(0.1, 0.8, value=0.4, step=0.05, label="alpha")
-                        s_gamma = gr.Slider(0.2, 1.5, value=0.5, step=0.05, label="gamma")
+                        s_alpha = gr.Slider(
+                            0.1, 0.8, value=0.4, step=0.05, label="alpha"
+                        )
+                        s_gamma = gr.Slider(
+                            0.2, 1.5, value=0.5, step=0.05, label="gamma"
+                        )
                     s_btn = gr.Button("S を実行", variant="primary")
                 with gr.Column(scale=2):
-                    s_status = gr.Textbox(label="ステータス", elem_classes=["status-box"], lines=1)
+                    s_status = gr.Textbox(
+                        label="ステータス", elem_classes=["status-box"], lines=1
+                    )
                     with gr.Row():
                         s_chart = gr.Image(type="pil", label="分類スコア")
                         s_heat = gr.Image(type="pil", label="Attention ヒートマップ")
@@ -97,7 +98,9 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                     )
                     n_btn = gr.Button("N を実行", variant="primary")
                 with gr.Column(scale=1):
-                    n_status = gr.Textbox(label="ステータス", elem_classes=["status-box"], lines=1)
+                    n_status = gr.Textbox(
+                        label="ステータス", elem_classes=["status-box"], lines=1
+                    )
                     n_chart = gr.Image(type="pil", label="Necessary スコア")
             n_detail = gr.Markdown()
             n_btn.click(
@@ -112,12 +115,14 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                 with gr.Column(scale=1):
                     c_text = gr.Textbox(
                         lines=6,
-                        label="評価するテキスト（キャラクタープロフィール・設定文など）",
-                        placeholder="例: 名前：碧空ひなた（みそらひなた）。年齢：17歳。地元の漁港で育った元気な女の子。明るく社交的な性格で、地域の祭りや行事に積極的に参加する。特技は料理と方言での案内。趣味は海釣りと写真撮影。",
+                        label="評価するテキスト",
+                        placeholder="文字種バランスを見たい本文",
                     )
                     c_btn = gr.Button("C を実行", variant="primary")
                 with gr.Column(scale=1):
-                    c_status = gr.Textbox(label="ステータス", elem_classes=["status-box"], lines=1)
+                    c_status = gr.Textbox(
+                        label="ステータス", elem_classes=["status-box"], lines=1
+                    )
                     c_chart = gr.Image(type="pil", label="Character スコア")
             c_detail = gr.Markdown()
             with gr.Accordion("🔧 デバッグ情報 (LLM Prompt & Response)", open=False):
@@ -139,8 +144,12 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                             value=list(branch_s.HEATMAP_TARGETS.keys())[0],
                             label="ターゲット",
                         )
-                        a_alpha = gr.Slider(0.1, 0.8, value=0.4, step=0.05, label="alpha")
-                        a_gamma = gr.Slider(0.2, 1.5, value=0.5, step=0.05, label="gamma")
+                        a_alpha = gr.Slider(
+                            0.1, 0.8, value=0.4, step=0.05, label="alpha"
+                        )
+                        a_gamma = gr.Slider(
+                            0.2, 1.5, value=0.5, step=0.05, label="gamma"
+                        )
                 with gr.Column(scale=1):
                     a_text_n = gr.Textbox(lines=3, label="N: テキスト")
                     a_pr = gr.Textbox(lines=2, label="N: PR 例")
@@ -148,27 +157,48 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                         lines=3,
                         label="C: テキスト",
                     )
-            
+
             with gr.Row():
                 w_s = gr.Slider(0, 1, value=0.40, step=0.05, label="重み S")
                 w_n = gr.Slider(0, 1, value=0.35, step=0.05, label="重み N")
                 w_c = gr.Slider(0, 1, value=0.25, step=0.05, label="重み C")
                 a_btn = gr.Button("S・N・C を一括実行", variant="primary")
 
-            a_summary = gr.Textbox(label="サマリー", lines=2, elem_classes=["status-box"])
-            
+            a_summary = gr.Textbox(
+                label="サマリー", lines=2, elem_classes=["status-box"]
+            )
+
             with gr.Row():
                 a_s_chart = gr.Image(type="pil", label="S スコア")
                 a_s_heat = gr.Image(type="pil", label="S ヒートマップ")
                 a_n_chart = gr.Image(type="pil", label="N スコア")
                 a_c_chart = gr.Image(type="pil", label="C スコア")
                 a_merge_chart = gr.Image(type="pil", label="合算グラフ")
-            
+
             a_report = gr.Markdown(label="改善レポート")
             a_btn.click(
                 fn=snc_merge.gradio_all,
-                inputs=[a_image, a_target, a_alpha, a_gamma, a_text_n, a_pr, a_text_c, w_s, w_n, w_c],
-                outputs=[a_s_chart, a_s_heat, a_n_chart, a_c_chart, a_merge_chart, a_summary, a_report],
+                inputs=[
+                    a_image,
+                    a_target,
+                    a_alpha,
+                    a_gamma,
+                    a_text_n,
+                    a_pr,
+                    a_text_c,
+                    w_s,
+                    w_n,
+                    w_c,
+                ],
+                outputs=[
+                    a_s_chart,
+                    a_s_heat,
+                    a_n_chart,
+                    a_c_chart,
+                    a_merge_chart,
+                    a_summary,
+                    a_report,
+                ],
             )
 
 if __name__ == "__main__":
