@@ -105,7 +105,13 @@ def build_improvement_report(
         if not res.get("ok"):
             lines.append(f"- **{name}**: NG — {res.get('error', '不明')}")
         else:
-            lines.append(f"- **{name}**: OK — score={res['score']:.1%} / {res.get('status', '')}")
+            base = f"- **{name}**: OK — score={res['score']:.1%} / {res.get('status', '')}"
+            # C ブランチは LLM のカテゴリと講評を追記
+            if name == "C" and res.get("category") and res.get("category") not in ("なし", "APIエラー", ""):
+                base += f"\n  - **文体カテゴリ**: {res['category']}"
+            if name == "C" and res.get("comment"):
+                base += f"\n  - **LLM 講評**: {res['comment']}"
+            lines.append(base)
     lines.append("")
 
     # ラベル・重み
@@ -144,6 +150,7 @@ def _missing_branch(name: str) -> dict:
         "probs": None,
         "rates": {},
         "pr_scores": {},
+        "debug_info": "",
     }
 
 
@@ -169,9 +176,9 @@ def gradio_c(text):
         import branch_c
     except ImportError:
         r = _missing_branch("branch_c")
-        return r["chart_img"], r["status"], r["detail_md"]
+        return r["chart_img"], r["status"], r["detail_md"], r.get("debug_info", "")
     r = branch_c.run(text)
-    return r["chart_img"], r["status"], r["detail_md"]
+    return r["chart_img"], r["status"], r["detail_md"], r.get("debug_info", "")
 
 
 def gradio_all(
