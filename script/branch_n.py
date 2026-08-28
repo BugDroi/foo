@@ -83,18 +83,42 @@ def score_against_pr(text: str, pr_examples: List[str]) -> Dict[str, float]:
     return per
 
 
+def extract_necessary_signals(text: str) -> Tuple[float, Dict[str, float]]:
+    """必要情報の含有度を、構文・具体性・制約・明確性の観点で評価する。"""
+    s = text.strip()
+    low = s.lower()
+    signals = {
+        "purpose": 1.0 if re.search(r"(目的|目標|ゴール|対象|読者|誰が|何を)", s) else 0.0,
+        "constraints": 1.0 if re.search(r"(制約|条件|時間|予算|技術|人数|期限|範囲)", s) else 0.0,
+        "specificity": 1.0 if re.search(r"(例|例えば|具体|数値|%|件|回|月|日|kg|時|分|手順)", s) else 0.0,
+        "structure": 1.0 if re.search(r"[-*・]|^\s*\d+[\.\)]|^\s*[A-Z][A-Z0-9\s]+:", s, re.M) else 0.0,
+        "evidence": 1.0 if re.search(r"\d|\.|%|→|=>|:|/", s) else 0.0,
+        "clarity": min(1.0, len(s) / 250.0),
+    }
+    weighted = (
+        signals["purpose"] * 0.28
+        + signals["constraints"] * 0.22
+        + signals["specificity"] * 0.22
+        + signals["structure"] * 0.16
+        + signals["evidence"] * 0.08
+        + signals["clarity"] * 0.04
+    )
+    return float(np.clip(weighted, 0.0, 1.0)), signals
+
+
 def classify_necessary(text: str, pr_examples: List[str]) -> np.ndarray:
     """LABELS に対応する疑似分布を作る。"""
     sim = score_against_pr(text, pr_examples)
-    overall = sim["overall"]
+    signal_score, _ = extract_necessary_signals(text)
+    overall = min(1.0, 0.65 * sim["overall"] + 0.35 * signal_score)
     # overall が高い → 必須・背景・具体例、低い → 曖昧・無関係
     raw = np.array(
         [
             overall * 1.0,  # 必須
-            overall * 0.7 + 0.1,  # 背景
+            overall * 0.75 + 0.1,  # 背景
             overall * 0.8,  # 具体例
             max(0.0, 0.6 - overall),  # 曖昧
-            max(0.0, 0.4 - overall * 0.8),  # 無関係
+            max(0.0, 0.45 - overall * 0.8),  # 無関係
         ],
         dtype=np.float64,
     )
@@ -107,6 +131,22 @@ def make_bar_chart(probs: np.ndarray) -> "Image.Image":
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+
+    candidates = [
+        "Noto Sans CJK JP",
+        "Yu Gothic",
+        "Hiragino Sans",
+        "Meiryo",
+        "MS Gothic",
+        "IPAGothic",
+        "DejaVu Sans",
+    ]
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    for candidate in candidates:
+        if candidate in available:
+            plt.rcParams["font.family"] = candidate
+            break
 
     labels = [x[0] for x in LABELS]
     colors = ["#2e7d32", "#1565c0", "#6a1b9a", "#ef6c00", "#c62828"]
@@ -152,17 +192,28 @@ def run(
 
     pr_scores = score_against_pr(text, pr_examples)
     probs = classify_necessary(text, pr_examples)
-    overall = float(pr_scores["overall"])
+    signal_score, signal_detail = extract_necessary_signals(text)
+    overall = min(1.0, 0.65 * float(pr_scores["overall"]) + 0.35 * signal_score)
     top = LABELS[int(np.argmax(probs))][0]
-    status = f"N score: {overall:.1%}  |  Top: {top}"
+    status = f"N score: {overall:.1%}  |  Top: {top}  |  Signal: {signal_score:.1%}"
 
     lines = [
         f"**{status}**",
         "",
-        "### PR 例との類似度",
-        "| PR | Similarity |",
-        "|----|------------|",
+        "### 必要情報の判定観点",
+        "| 観点 | 判定 |",
+        "|------|------|",
     ]
+    for key, label in {
+        "purpose": "目的/対象の明確さ",
+        "constraints": "制約条件の明示",
+        "specificity": "具体例・数値の有無",
+        "structure": "箇条書き・手順の整理",
+        "evidence": "根拠/指標の明示",
+        "clarity": "文の十分な長さ",
+    }.items():
+        lines.append(f"| {label} | {signal_detail.get(key, 0.0):.1%} |")
+    lines += ["", "### PR 例との類似度", "| PR | Similarity |", "|----|------------|"]
     for k, v in pr_scores.items():
         if k == "overall":
             continue

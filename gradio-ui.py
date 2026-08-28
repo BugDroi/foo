@@ -3,6 +3,8 @@
 # 処理本体は branch_s / branch_n / branch_c / snc_merge
 # =============================================
 
+import os
+import socket
 import sys
 from pathlib import Path
 
@@ -135,6 +137,7 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
 
         # ---- Merge ----
         with gr.Tab("合算 · 改善レポート"):
+            preset_index = gr.State(value=0)
             with gr.Row():
                 with gr.Column(scale=1):
                     a_image = gr.Image(type="pil", label="S: 画像", height=180)
@@ -163,6 +166,7 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                 w_n = gr.Slider(0, 1, value=0.35, step=0.05, label="重み N")
                 w_c = gr.Slider(0, 1, value=0.25, step=0.05, label="重み C")
                 a_btn = gr.Button("S・N・C を一括実行", variant="primary")
+                debug_preset_btn = gr.Button("デバッグプリセットを読み込む", variant="secondary")
 
             a_summary = gr.Textbox(
                 label="サマリー", lines=2, elem_classes=["status-box"]
@@ -200,11 +204,56 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                     a_report,
                 ],
             )
+            debug_preset_btn.click(
+                fn=snc_merge.load_debug_preset,
+                inputs=[preset_index],
+                outputs=[
+                    a_image,
+                    a_target,
+                    a_alpha,
+                    a_gamma,
+                    a_text_n,
+                    a_pr,
+                    a_text_c,
+                    w_s,
+                    w_n,
+                    w_c,
+                    a_s_chart,
+                    a_s_heat,
+                    a_n_chart,
+                    a_c_chart,
+                    a_merge_chart,
+                    a_summary,
+                    a_report,
+                    preset_index,
+                ],
+            )
+
+def find_available_port(start_port: int = 7860, end_port: int = 7900) -> int:
+    env_port = os.environ.get("GRADIO_SERVER_PORT")
+    if env_port:
+        try:
+            return int(env_port)
+        except ValueError:
+            pass
+
+    for port in range(start_port, end_port + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+
+    raise OSError(f"No free port found in range {start_port}-{end_port}")
+
 
 if __name__ == "__main__":
+    port = find_available_port()
     demo.queue(max_size=8).launch(
         server_name="0.0.0.0",
-        server_port=7860,
+        server_port=port,
         share=True,
         show_error=True,
         theme=gr.themes.Soft(primary_hue="indigo", secondary_hue="slate"),

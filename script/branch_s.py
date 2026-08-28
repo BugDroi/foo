@@ -210,9 +210,25 @@ def compute_gradients(img_input, target_feat) -> Tuple[np.ndarray, float]:
 def normalize_gradients(grads: np.ndarray, gamma: float = HEATMAP_GAMMA) -> np.ndarray:
     """
     勾配マップをガンマ補正付きで 0-1 に正規化する。
-    【実装予定 - ヒートマップロジック再構築】
     """
-    raise NotImplementedError("normalize_gradients will be reimplemented")
+    grads = np.asarray(grads, dtype=np.float32)
+    if grads.size == 0:
+        return grads.copy()
+
+    grads = np.nan_to_num(grads, nan=0.0, posinf=0.0, neginf=0.0)
+    grads_min = float(grads.min())
+    grads_max = float(grads.max())
+
+    if grads_max > grads_min:
+        grads = (grads - grads_min) / (grads_max - grads_min)
+    else:
+        grads = np.zeros_like(grads, dtype=np.float32)
+
+    grads = np.clip(grads, 0.0, 1.0)
+    if gamma > 0.0 and gamma != 1.0:
+        grads = np.power(grads, gamma)
+
+    return grads.astype(np.float32)
 
 
 def blend_heatmap(
@@ -222,9 +238,29 @@ def blend_heatmap(
 ) -> np.ndarray:
     """
     正規化済み勾配マップを元画像に透過合成してAttentionヒートマップを生成する。
-    【実装予定 - ヒートマップロジック再構築】
     """
-    raise NotImplementedError("blend_heatmap will be reimplemented")
+    img_arr = np.asarray(img_rgb.convert("RGB"), dtype=np.float32) / 255.0
+    grads = np.asarray(grads_norm, dtype=np.float32)
+
+    if grads.ndim != 2:
+        raise ValueError(f"grads_norm must be 2D, got shape {grads.shape}")
+
+    target_size = img_arr.shape[1], img_arr.shape[0]
+    if grads.shape != target_size:
+        heat_img = Image.fromarray((grads * 255.0).astype(np.uint8))
+        grads = np.asarray(
+            heat_img.resize(target_size[::-1], resample=Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) / 255.0
+
+    alpha = float(np.clip(alpha, 0.0, 1.0))
+    heat = np.zeros_like(img_arr, dtype=np.float32)
+    heat[..., 0] = np.clip(grads, 0.0, 1.0)
+    heat[..., 1] = np.clip(grads * 0.7, 0.0, 1.0)
+    heat[..., 2] = np.clip((1.0 - grads) * 0.35, 0.0, 1.0)
+
+    blended = img_arr * (1.0 - alpha) + heat * alpha
+    return np.clip(blended * 255.0, 0, 255).astype(np.uint8)
 
 
 def generate_review(probs: np.ndarray) -> str:

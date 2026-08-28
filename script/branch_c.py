@@ -124,6 +124,61 @@ def char_type_ratios(text: str) -> Dict[str, float]:
         ),
     }
 
+
+def fallback_character_analysis(text: str, rates: Dict[str, float]) -> Dict[str, Any]:
+    """LLM が使えないときのローカルフォールバック推定。"""
+    lower = text.lower()
+    sentence_count = max(1, len(re.split(r"[。！？.!?]\s*", text)))
+    avg_len = len(text.replace("\n", "")) / max(1, sentence_count)
+
+    friendly = 0.5
+    expert = 0.5
+    passion = 0.45
+
+    if re.search(r"(です|ます|よろしく|ありがとうございます|ぜひ|みんな|あなた|私)", text):
+        friendly += 0.2
+    if re.search(r"(！|！！|\!\!)", text):
+        passion += 0.2
+    if re.search(r"(を用いる|技術|分析|評価|基準|設計|条件|要件|定義)", text):
+        expert += 0.25
+    if re.search(r"(最高|熱い|感動|情熱|大切|頑張り|愛|応援)", lower):
+        passion += 0.2
+    if re.search(r"(だれ|どんな|ですか|可能|必要|なぜ)", lower):
+        friendly += 0.1
+    if rates.get("hiragana", 0.0) > 0.7:
+        friendly += 0.15
+    if rates.get("alnum", 0.0) > 0.45:
+        expert += 0.1
+    if avg_len < 25:
+        friendly += 0.1
+    if avg_len > 80:
+        expert += 0.1
+
+    friendly = float(np.clip(friendly, 0.0, 1.0))
+    expert = float(np.clip(expert, 0.0, 1.0))
+    passion = float(np.clip(passion, 0.0, 1.0))
+
+    if friendly > 0.72 and passion > 0.6:
+        category = "カジュアル"
+    elif expert > 0.68:
+        category = "フォーマル"
+    elif passion > 0.7:
+        category = "詩的"
+    else:
+        category = "アカデミック"
+
+    comment = "LLMが利用できないため、文字種比率と文体のヒューリスティクスでフォールバック評価しました。"
+    return {
+        "ok": True,
+        "friendly": friendly,
+        "expert": expert,
+        "passion": passion,
+        "category": category,
+        "comment": comment,
+        "debug_info": "Fallback heuristic evaluation",
+    }
+
+
 def analyze_with_llm(text: str, rates: Dict[str, float]) -> Dict[str, Any]:
     """LLMを用いてテキストを評価し、JSONフォーマットのスコアと講評を取得する。
 
@@ -292,9 +347,12 @@ def run(text: Optional[str]) -> Dict[str, Any]:
 
     # 3. LLMによる定性・定量評価
     llm_result = analyze_with_llm(text, rates)
+    if not llm_result.get("ok", False):
+        logger.warning("C branch: LLM評価失敗。フォールバック評価を利用します")
+        llm_result = fallback_character_analysis(text, rates)
 
     # 4. 合算用の代表スコア: friendly をベースに passion で補正
-    #    LLM失敗時はフォールバック値(0.5)でスコアを計算し ok=True で返す
+    #    LLM失敗時もフォールバック値でスコアを計算し ok=True で返す
     #    （UIがクラッシュしないよう、合算側で重み利用可能にする）
     score = float(llm_result["friendly"] * 0.7 + llm_result["passion"] * 0.3)
 

@@ -1,3 +1,4 @@
 llm/
 venv/
 .gradio/
+.gitignore
