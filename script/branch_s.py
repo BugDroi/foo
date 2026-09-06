@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
@@ -22,6 +23,7 @@ logger = logging.getLogger("snc.s")
 
 # ---------- 定数（元 app.py と同じ） ----------
 MODEL_NAME = "ViT-B/32"
+LOCAL_MODEL_PATH = os.environ.get("SNC_CLIP_MODEL")
 HEATMAP_ALPHA = 0.4
 HEATMAP_GAMMA = 0.5
 
@@ -99,7 +101,10 @@ def _ensure_model() -> None:
     _device = "cuda" if torch.cuda.is_available() else "cpu"
     logger.info("S branch: loading CLIP (%s) on %s", MODEL_NAME, _device)
 
-    _model, _preprocess = clip.load(MODEL_NAME, device=_device)
+    model_source = LOCAL_MODEL_PATH or MODEL_NAME
+    if LOCAL_MODEL_PATH and not os.path.isfile(LOCAL_MODEL_PATH):
+        raise FileNotFoundError(f"CLIP model not found: {LOCAL_MODEL_PATH}")
+    _model, _preprocess = clip.load(model_source, device=_device)
     _model.eval()  # 推論モード（重みの勾配は不要）
 
     with torch.no_grad():

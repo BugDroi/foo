@@ -109,7 +109,7 @@ def main():
             try:
                 # LLMへリクエスト送信 (過去の履歴も一緒に送る)
                 stream = client.chat.completions.create(
-                    model="sarashina2.2-3b-instruct",
+                    model="Qwen3.8-2B-Q4_K_M.gguf",
                     messages=messages,
                     temperature=0.7,
                     stream=True,

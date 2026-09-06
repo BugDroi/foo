@@ -1,4 +1,28 @@
+docs/
 llm/
 venv/
 .gradio/
-.gitignore
+build/
+dist/
+*.tar.zst
+*.zip
+
+# Python-generated files and local tooling caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local logs, temporary files, and OS metadata
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example

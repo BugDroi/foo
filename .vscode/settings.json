@@ -3,6 +3,10 @@
         "/^python -m pip --version$/": {
             "approve": true,
             "matchCommandLine": true
+        },
+        "/^bash -n installer/prepare-runtime\\.sh && /home/ikuma/Projects/foo/venv/bin/python -m py_compile installer/build_offline_bundle\\.py installer/install-offline\\.py && git diff --check$/": {
+            "approve": true,
+            "matchCommandLine": true
         }
     }
 }
