@@ -3,10 +3,14 @@
 # For manual pip install into an existing venv you can also use:
 #   pip install -r .requirements.txt
 openai
+python-dotenv
 openai-clip
 opencv-python-headless
 Pillow
 numpy
 matplotlib
 gradio>=4.0
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
 setuptools<81

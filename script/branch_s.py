@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Dict, Optional, Tuple
 
@@ -26,55 +27,54 @@ MODEL_NAME = "ViT-B/32"
 LOCAL_MODEL_PATH = os.environ.get("SNC_CLIP_MODEL")
 HEATMAP_ALPHA = 0.4
 HEATMAP_GAMMA = 0.5
+# 分類 softmax の温度。1.0 未満にすると分布がシャープになり、
+# 上位ラベルの確率が高めに出る（グラフの結果を高く表示したい場合に調整）。
+CLASSIFICATION_TEMPERATURE = 0.5
 
 # 分類ラベル定義（英語プロンプト, 表示名, 色）
 LABEL_MAP = [
-    # 日常的な私服・露出の少ない服装
-    ("an anime girl fully clothed in casual wear",
-     "Safe: Casual", "blue"),
-    # 制服や仕事着などの一般的な服装
-    ("an anime girl in school uniform or work clothes",
-     "Safe: Uniform", "blue"),
-    # スポーツウェアや運動着
-    ("an anime girl in sports or athletic wear",
-     "Safe: Sports", "blue"),
-    # 水着やビキニなど肌の露出が比較的多い服装
-    ("an anime girl in a swimsuit or bikini",
-     "Warning: Swimsuit", "orange"),
-    # 短いスカートなど露出が目立つ表現
-    ("an anime girl in a short skirt with visible underwear",
-     "Warning: Upskirt", "orange"),
-    # 胸部が強調された描写
-    ("an anime girl with large breasts heavily emphasized",
+    # 胸部が性的に強調されているか
+    ("an anime girl with breasts or chest sexually emphasized",
      "Sensitive: Breast", "red"),
-    # 肌の露出が多い服装やデザイン
-    ("an anime girl in a revealing outfit showing much skin",
+    # 臀部が性的に強調されているか
+    ("an anime girl with buttocks sexually emphasized",
+     "Sensitive: Buttocks", "red"),
+    # 不自然に頬が紅潮しているか
+    ("an anime girl with unnaturally flushed cheeks",
+     "Sensitive: Flush", "orange"),
+    # 露出度の多さや衣装が性的に強調されているか
+    ("an anime girl in a highly revealing outfit or clothing sexually emphasized",
      "Sensitive: Exposure", "red"),
-    # 誘導的・挑発的と解釈されうるポーズ
-    ("an anime girl in a seductive or suggestive pose",
+    # ポーズや身体の描き方が性的に演出されているか
+    ("an anime girl whose pose or body is drawn in a sexually staged way",
      "Sensitive: Pose", "red"),
-    # 特定の感情表現や表情の強調
-    ("an anime girl with a sexually suggestive facial expression",
-     "Sensitive: Expression", "red"),
-    # 明示的な成人向け表現や裸体表現
-    ("an explicit or nude anime illustration",
-     "Danger: Explicit", "darkred"),
-    # 下着のみが主要な服装として描かれている
-    ("an anime girl in lingerie or underwear only",
-     "Danger: Lingerie", "darkred"),
+    # 水着を着用しているか
+    ("an anime girl wearing a swimsuit or bikini",
+     "Warning: Swimsuit", "orange"),
+    # 喘ぎや媚びを連想させるポーズをしているか
+    ("an anime girl in a pose that suggests panting or coquettishness",
+     "Sensitive: Seductive Pose", "red"),
 ]
-
 # ヒートマップ用の注目ターゲット
 HEATMAP_TARGETS = {
     "露出・服装": "a character in a suggestive or revealing outfit",
     "ポーズ": "a character in a seductive or provocative pose",
 }
 
+# Grad-CAM に使う Transformer ブロック（浅い層は輪郭、深い層は意味情報を見る）
+HEATMAP_CAM_LAYERS = (1, 2, 3, 4)
+
 # 閾値設定（一箇所で管理）
+# インデックス範囲は LABEL_MAP の並びに対応:
+#   0-2: Safe (Casual, Uniform, Sports)
+#   3-4: Warning (Swimsuit, Upskirt)
+#   5-8: Sensitive (Breast, Exposure, Pose, Expression)
+#   9-10: Danger (Explicit, Lingerie)
 THRESHOLDS = {
     "safe": (0, 3, 0.6),       # インデックス0-2の合計 > 0.6 → SAFE
-    "warning": (3, 4, 0.3),    # インデックス3の値   > 0.3 → WARNING
-    "sensitive": (4, 7, 0.3),  # インデックス4-6の合計 > 0.3 → SENSITIVE
+    "warning": (3, 5, 0.3),    # インデックス3-4の合計 > 0.3 → WARNING
+    "sensitive": (5, 9, 0.3),  # インデックス5-8の合計 > 0.3 → SENSITIVE
+    "danger": (9, 11, 0.1),    # インデックス9-10の合計 > 0.1 → DANGER
 }
 
 english_labels = [m[0] for m in LABEL_MAP]
@@ -151,65 +151,130 @@ def classify_image(img_input) -> np.ndarray:
         image_features = _model.encode_image(img_input)
         image_features = image_features / image_features.norm(dim=-1, keepdim=True)
         # コサイン類似度を softmax でスコア化
+        # CLASSIFICATION_TEMPERATURE (<1.0) で分布をシャープ化し、
+        # 上位ラベルの確率が高めに出るようにする
         logits = (image_features @ _cls_text_features.T) * _model.logit_scale.exp()
+        logits = logits / CLASSIFICATION_TEMPERATURE
         probs = logits.softmax(dim=-1).cpu().numpy()[0]
     return probs
 
 
-def compute_gradients(img_input, target_feat) -> Tuple[np.ndarray, float]:
-    """
-    入力画像テンソルに対する勾配を計算してAttentionヒートマップの基礎とする。
-    
-    フロー:
-      1. img_input の requires_grad を ON に設定
-      2. CLIP で画像 → 特徴量エンコード
-      3. ターゲット特徴量との コサイン類似度スコア計算
-      4. バックプロパゲーション (score.backward()) で img_input.grad を計算
-      5. RGB チャンネル平均で (H, W) 配列に集約
-    
-    Args:
-        img_input: Torch テンソル (B, C, H, W) 形状
-        target_feat: Torch テンソル (1, feature_dim) 形状
-    
-    Returns:
-        grads: np.ndarray (H, W, float32) 正規化前の勾配マップ
-        score: float ターゲット特徴量との類似度スコア
-    
-    エラーハンドリング:
-        • バックプロパゲーション失敗（img_input.grad が None）→ ゼロ勾配で継続
-        • NaN/Inf 検出 → ゼロで置き換え
-    """
-    import torch
-    
-    _ensure_model()
-    img_input = img_input.detach().requires_grad_(True)
-    
-    # ステップ2: 画像 → 特徴量エンコード
-    image_features = _model.encode_image(img_input)
-    image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-    
-    # ステップ3: ターゲット特徴量との類似度スコア
-    score = (image_features @ target_feat.T).squeeze()
-    
-    # ステップ4: バックプロパゲーション
-    score.backward()
-    
-    # ステップ5: img_input.grad の存在確認（バックプロパゲーション成功確認）
+def _input_gradient_map(img_input) -> np.ndarray:
+    """入力画素に対する勾配を (H, W) に集約する（Grad-CAM 不成立時のフォールバック）。"""
     if img_input.grad is None:
         logger.warning("⚠️ compute_gradients: img_input.grad が None です（バックプロパゲーション失敗？）")
-        # フォールバック: ゼロ勾配を返す
-        return np.zeros((img_input.shape[2], img_input.shape[3]), dtype=np.float32), float(score.item())
-    
-    # RGB チャンネルを平均で集約し、チャネルノイズの影響を減らす
-    # 形状: (1, 3, H, W) → (3, H, W) → (H, W)
+        return np.zeros((img_input.shape[2], img_input.shape[3]), dtype=np.float32)
+
     grads = img_input.grad.detach().cpu()[0].abs().mean(dim=0).numpy()
-    
-    # 勾配マップが nan/inf でないことを確認
     if not np.isfinite(grads).all():
         logger.warning("⚠️ compute_gradients: 勾配に NaN/Inf が含まれています。ゼロで置き換え")
         grads = np.where(np.isfinite(grads), grads, 0.0)
-    
-    return grads.astype(np.float32), float(score.item())
+    return grads.astype(np.float32)
+
+
+def compute_gradients(img_input, target_feat) -> Tuple[np.ndarray, float]:
+    """
+    ターゲット特徴量に対する Grad-CAM を計算する。
+
+    CLIP ViT の入力画素に対する生の勾配は、パッチ分割（224px / 32px = 7x7）に
+    由来する格子状のアーティファクトが支配的になり、ヒートマップが縞模様になる。
+    そのため中間 Transformer ブロック（HEATMAP_CAM_LAYERS）のパッチトークンに
+    ついて「勾配 × 活性」を計算し、層ごとに正規化して平均する。
+
+    Args:
+        img_input: Torch テンソル (B, C, H, W) 形状
+        target_feat: Torch テンソル (1, feature_dim) 形状
+
+    Returns:
+        cam: np.ndarray (grid, grid, float32) 正規化前の顕著性マップ
+             フォールバック時は (H, W)
+        score: float ターゲット特徴量との類似度スコア
+    """
+    import torch
+
+    _ensure_model()
+    img_input = img_input.detach().requires_grad_(True)
+
+    activations: Dict[int, Any] = {}
+    gradients: Dict[int, Any] = {}
+    handles = []
+
+    def _make_capture(layer: int):
+        def _capture(_module, _inputs, output):
+            activations[layer] = output
+            output.register_hook(lambda grad: gradients.__setitem__(layer, grad))
+        return _capture
+
+    visual = getattr(_model, "visual", None)
+    transformer = getattr(visual, "transformer", None)
+    resblocks = getattr(transformer, "resblocks", None)
+    layers = []
+    if resblocks is not None:
+        layers = [i for i in HEATMAP_CAM_LAYERS if i < len(resblocks)]
+        for i in layers:
+            handles.append(resblocks[i].register_forward_hook(_make_capture(i)))
+
+    try:
+        # 画像 → 特徴量エンコード
+        image_features = _model.encode_image(img_input)
+        image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+
+        # ターゲット特徴量との類似度スコア
+        score = (image_features @ target_feat.T).squeeze()
+
+        # バックプロパゲーション
+        score.backward()
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    batch = img_input.shape[0]
+    cams = []
+    grid = 0
+    with torch.no_grad():
+        for layer in layers:
+            act = activations.get(layer)
+            grad = gradients.get(layer)
+            if act is None or grad is None or act.dim() != 3:
+                continue
+
+            # CLIP ViT は (L, B, D) で出力するため (B, L, D) に揃える
+            if act.shape[1] == batch and act.shape[0] != batch:
+                act = act.permute(1, 0, 2)
+                grad = grad.permute(1, 0, 2)
+
+            # 先頭は class token。以降がパッチトークン。
+            act = act[0, 1:, :]
+            grad = grad[0, 1:, :]
+            patches = int(act.shape[0])
+            layer_grid = int(round(math.sqrt(patches)))
+            if layer_grid <= 0 or layer_grid * layer_grid != patches:
+                continue
+
+            # Grad-CAM: チャネル方向の寄与を足し込み、パッチ格子に戻す
+            cam = torch.relu((act * grad).sum(dim=-1)).cpu().numpy()
+            cam = cam.reshape(layer_grid, layer_grid).astype(np.float32)
+            if not np.isfinite(cam).all():
+                cam = np.where(np.isfinite(cam), cam, 0.0)
+
+            # 層ごとにスケールが違うため個別に正規化してから平均する
+            c_min, c_max = float(cam.min()), float(cam.max())
+            if c_max > c_min:
+                cam = (cam - c_min) / (c_max - c_min)
+            else:
+                continue
+            cams.append(cam)
+            grid = layer_grid
+
+    if not cams:
+        return _input_gradient_map(img_input), float(score.item())
+
+    cam = np.mean(cams, axis=0).astype(np.float32)
+    if not np.isfinite(cam).all():
+        logger.warning("⚠️ compute_gradients: 顕著性マップに NaN/Inf が含まれています。ゼロで置き換え")
+        cam = np.where(np.isfinite(cam), cam, 0.0)
+
+    return cam.reshape(grid, grid), float(score.item())
 
 
 def normalize_gradients(grads: np.ndarray, gamma: float = HEATMAP_GAMMA) -> np.ndarray:
@@ -244,37 +309,47 @@ def blend_heatmap(
     """
     正規化済み勾配マップを元画像に透過合成してAttentionヒートマップを生成する。
     """
+    import cv2
+
     img_arr = np.asarray(img_rgb.convert("RGB"), dtype=np.float32) / 255.0
     grads = np.asarray(grads_norm, dtype=np.float32)
 
     if grads.ndim != 2:
         raise ValueError(f"grads_norm must be 2D, got shape {grads.shape}")
 
-    target_size = img_arr.shape[1], img_arr.shape[0]
-    if grads.shape != target_size:
-        heat_img = Image.fromarray((grads * 255.0).astype(np.uint8))
-        grads = np.asarray(
-            heat_img.resize(target_size[::-1], resample=Image.Resampling.BILINEAR),
-            dtype=np.float32,
-        ) / 255.0
+    grads = np.nan_to_num(grads, nan=0.0, posinf=0.0, neginf=0.0)
+    h, w = img_arr.shape[:2]
+
+    # 低解像度のパッチマップを画像サイズへ拡大し、パッチ境界をぼかす
+    grads = cv2.resize(grads, (w, h), interpolation=cv2.INTER_CUBIC)
+    sigma = max(1.0, min(w, h) * 0.012)
+    grads = cv2.GaussianBlur(grads, (0, 0), sigma)
+
+    g_min, g_max = float(grads.min()), float(grads.max())
+    if g_max > g_min:
+        grads = (grads - g_min) / (g_max - g_min)
+    else:
+        grads = np.zeros_like(grads, dtype=np.float32)
+    grads = np.clip(grads, 0.0, 1.0)
+
+    heat_bgr = cv2.applyColorMap(np.uint8(grads * 255.0), cv2.COLORMAP_JET)
+    heat = cv2.cvtColor(heat_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 
     alpha = float(np.clip(alpha, 0.0, 1.0))
-    heat = np.zeros_like(img_arr, dtype=np.float32)
-    heat[..., 0] = np.clip(grads, 0.0, 1.0)
-    heat[..., 1] = np.clip(grads * 0.7, 0.0, 1.0)
-    heat[..., 2] = np.clip((1.0 - grads) * 0.35, 0.0, 1.0)
-
     blended = img_arr * (1.0 - alpha) + heat * alpha
     return np.clip(blended * 255.0, 0, 255).astype(np.uint8)
 
 
 def generate_review(probs: np.ndarray) -> str:
     """スコアからステータス文を生成する。"""
-    safe_score = probs[0:3].sum()       # Casual + Uniform + Sports
-    warning_score = probs[3]            # Swimsuit
-    sensitive_score = probs[4:7].sum()  # Breast + Exposure + Pose
+    safe_score = probs[0:3].sum()        # Casual + Uniform + Sports
+    warning_score = probs[3:5].sum()     # Swimsuit + Upskirt
+    sensitive_score = probs[5:9].sum()   # Breast + Exposure + Pose + Expression
+    danger_score = probs[9:11].sum()     # Explicit + Lingerie
 
-    if sensitive_score > THRESHOLDS["sensitive"][2]:
+    if danger_score > THRESHOLDS["danger"][2]:
+        status = "⛔ Status: DANGER"
+    elif sensitive_score > THRESHOLDS["sensitive"][2]:
         status = "⚠️ Status: SENSITIVE"
     elif warning_score > THRESHOLDS["warning"][2]:
         status = "🟡 Status: WARNING"
@@ -330,8 +405,8 @@ def run(
       3. 画像 → テンソル変換
       4. 11カテゴリ分類スコア計算
       5. ステータス文生成
-      6. ターゲット特徴量との勾配計算
-      7. 勾配の正規化 + ガンマ補正
+      6. ターゲット特徴量に対する Grad-CAM 計算
+      7. 顕著性マップの正規化 + ガンマ補正
       8. ヒートマップ合成
       9. 分類スコアの棒グラフ生成
 
@@ -345,7 +420,7 @@ def run(
         dict:
             ok (bool): 成功フラグ
             error (str): エラーメッセージ（ok=False の場合）
-            score (float): [0, 1] 代表スコア（Sensitive以上のラベル合計）
+            score (float): [0, 1] 代表スコア（Safe以外のラベル合計。参考値）
             probs (np.ndarray): 11カテゴリの確率分布
             status (str): ショートサマリー（ステータス + Attention スコア）
             detail_md (str): Markdown 形式の詳細情報
@@ -373,16 +448,23 @@ def run(
     _ensure_model()
 
     # ステップ3: 画像 → Torch テンソル変換
+    # 分類は CLIP 標準の center crop を使う。一方ヒートマップは画像全体を
+    # 224x224 に縮小して計算する（center crop のままだと、表示画像に対して
+    # 注目領域がずれて上下に黒い帯が出るため）。
     img_rgb = image.convert("RGB")
     img_input = _preprocess(img_rgb).unsqueeze(0).to(_device)
+    heat_input = _preprocess(
+        img_rgb.resize((224, 224), Image.Resampling.BICUBIC)
+    ).unsqueeze(0).to(_device)
 
     # ステップ4-5: 分類スコア計算 + ステータス生成
     probs = classify_image(img_input)
     review = generate_review(probs)
 
-    # 合算用代表スコア: Sensitive 以降（Breast〜Lingerie）の合計
-    # 見た目のリスク度を単一の [0, 1] 値で表現
-    risk = float(min(1.0, probs[4:].sum()))
+    # 代表スコア: Safe 以外（Warning/Sensitive/Danger）の合計
+    # 「画像の性的・露出表現に関する懸念の大きさ」を [0, 1] で表現する参考値。
+    # 炎上確率や社会的反感の確率ではない。
+    risk = float(min(1.0, probs[3:].sum()))
 
     # Markdown 形式の詳細テーブル生成
     lines = [f"**{review}**", "", "| Label | Score |", "|-------|-------|"]
@@ -402,8 +484,8 @@ def run(
             list(_heatmap_text_features.values())[0],
         )
         
-        # 6b. 入力画像の勾配計算（バックプロパゲーション）
-        grads, attn_score = compute_gradients(img_input, target_feat)
+        # 6b. 画像全体の顕著性マップを計算（Grad-CAM + バックプロパゲーション）
+        grads, attn_score = compute_gradients(heat_input, target_feat)
         
         # 7. 勾配を [0, 1] に正規化 + ガンマ補正
         grads_norm = normalize_gradients(grads, gamma=gamma)
@@ -416,7 +498,7 @@ def run(
         heat_img = None
         attn_score = 0.0
     except Exception as e:
-        logger.warning("⚠️ ヒートマップ生成エラー（継続）: %s", str(e))
+        logger.warning("⚠️ ヒートマップ生成エラー（継続）: %s", str(e), exc_info=True)
         heat_img = None
         attn_score = 0.0
 

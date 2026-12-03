@@ -4,6 +4,7 @@ venv/
 .gradio/
 build/
 dist/
+node_modules/
 *.tar.zst
 *.zip
 

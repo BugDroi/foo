@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Build an offline bundle on an online machine for the current OS."""
+"""Build a bundle for the current OS (the C branch still requires Gemini API access)."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
 import platform
 import shutil
 import subprocess
@@ -108,18 +107,6 @@ def main() -> None:
     models = output / "models"
     (models / "clip").mkdir(parents=True)
     shutil.copy2(args.clip_model, models / "clip" / "ViT-B-32.pt")
-    llm = output / "llm"
-    llm.mkdir(parents=True)
-    for name in (
-        "llamafile-0.10.4-thin",
-        "sarashina2.2-3b-instruct-v0.1-3.4B-Q4_K_M.gguf",
-    ):
-        source = ROOT / "llm" / name
-        if not source.is_file():
-            raise SystemExit(f"LLM asset not found: {source}")
-        shutil.copy2(source, llm / name)
-    shutil.copy2(ROOT / "llm" / "run.sh", llm / "run.sh")
-    shutil.copy2(ROOT / "llm" / "run.bat", llm / "run.bat")
 
     wheels = output / "wheels"
     if args.skip_wheel_download:

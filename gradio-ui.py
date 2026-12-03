@@ -1,6 +1,7 @@
+#!/usr/bin/env python3
 # =============================================
-# SNC WebUI — Gradio WEB UI for SNC (Sexual / Necessary / Character) scanner
-# 処理本体は branch_s / branch_n / branch_c / snc_merge
+# SC WebUI — Gradio WEB UI for SC (Sexual / Character) scanner
+# 処理本体は branch_s / branch_c / snc_merge
 # =============================================
 
 import os
@@ -14,7 +15,6 @@ sys.path.append(str(SCRIPT_DIR))
 
 # script 内のモジュールをインポート
 import branch_c
-import branch_n
 import branch_s
 import snc_merge
 
@@ -27,22 +27,21 @@ CUSTOM_CSS = """
 .status-box textarea { font-size: 1.05em !important; font-weight: 600; }
 """
 
-with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
+with gr.Blocks(title="SC — Character / NSFW Scanner") as demo:
     with gr.Tabs():
         # ---- 概要・チュートリアル ----
         with gr.Tab("📖 概要・チュートリアル"):
             gr.Markdown("""
-                # SNC Scanner
+                # SC Scanner
                 
-                本システムは、画像とテキストの品質・安全性・文体バランスを総合的に評価するツールです。
+                本システムは、画像とテキストの表現特徴を実装されている分析手法の範囲で評価するツールです。
                 
-                ### 3つの評価指標
-                - **S (Sexual)**: [画像] AIが画像の性的・露出表現を分析し、Attentionヒートマップを出力します。
-                - **N (Necessary)**: [テキスト] 文章が必要な情報を網羅しているか、提供されたPR例と比較してスコアリングします。
-                - **C (Character)**: [テキスト] 漢字・ひらがな等の文字種バランスやエントロピーを測定し、文体を可視化します。
+                ### 2つの評価指標
+                - **S**: [画像] 画像に含まれる視覚的特徴を CLIP のラベル類似度で分析し、注目領域ヒートマップを出力します（炎上確率ではありません）。
+                - **C (Character)**: [テキスト] キャラクター設定・セリフ・物語表現を Gemini API で5観点から評価します。
                 
                 ### 使い方
-                1. 上部のタブから評価したい対象のブランチ (S, N, C) を選択します。
+                1. 上部のタブから評価したい対象のブランチ (S, C) を選択します。
                 2. 対象となる画像やテキストを入力し、「実行」ボタンを押します。
                 3. すべてをまとめて評価し、改善提案レポートを得たい場合は **「合算 · 改善レポート」** タブを使用してください。
                 """)
@@ -82,33 +81,6 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                 fn=snc_merge.gradio_s,
                 inputs=[s_image, s_target, s_alpha, s_gamma],
                 outputs=[s_chart, s_heat, s_status, s_detail],
-            )
-
-        # ---- N ----
-        with gr.Tab("N — Necessary（テキスト）"):
-            with gr.Row():
-                with gr.Column(scale=1):
-                    n_text = gr.Textbox(
-                        lines=4,
-                        label="評価するテキスト",
-                        placeholder="必要情報・説明文を入力",
-                    )
-                    n_pr = gr.Textbox(
-                        lines=3,
-                        label="PR 例（1行1例・空ならデフォルト）",
-                        placeholder="\n".join(branch_n.DEFAULT_PR_EXAMPLES),
-                    )
-                    n_btn = gr.Button("N を実行", variant="primary")
-                with gr.Column(scale=1):
-                    n_status = gr.Textbox(
-                        label="ステータス", elem_classes=["status-box"], lines=1
-                    )
-                    n_chart = gr.Image(type="pil", label="Necessary スコア")
-            n_detail = gr.Markdown()
-            n_btn.click(
-                fn=snc_merge.gradio_n,
-                inputs=[n_text, n_pr],
-                outputs=[n_chart, n_status, n_detail],
             )
 
         # ---- C ----
@@ -154,18 +126,15 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                             0.2, 1.5, value=0.5, step=0.05, label="gamma"
                         )
                 with gr.Column(scale=1):
-                    a_text_n = gr.Textbox(lines=3, label="N: テキスト")
-                    a_pr = gr.Textbox(lines=2, label="N: PR 例")
                     a_text_c = gr.Textbox(
                         lines=3,
                         label="C: テキスト",
                     )
 
             with gr.Row():
-                w_s = gr.Slider(0, 1, value=0.40, step=0.05, label="重み S")
-                w_n = gr.Slider(0, 1, value=0.35, step=0.05, label="重み N")
-                w_c = gr.Slider(0, 1, value=0.25, step=0.05, label="重み C")
-                a_btn = gr.Button("S・N・C を一括実行", variant="primary")
+                w_s = gr.Slider(0, 1, value=0.60, step=0.05, label="重み S")
+                w_c = gr.Slider(0, 1, value=0.40, step=0.05, label="重み C")
+                a_btn = gr.Button("S・C を一括実行", variant="primary")
                 debug_preset_btn = gr.Button("デバッグプリセットを読み込む", variant="secondary")
 
             a_summary = gr.Textbox(
@@ -175,7 +144,6 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
             with gr.Row():
                 a_s_chart = gr.Image(type="pil", label="S スコア")
                 a_s_heat = gr.Image(type="pil", label="S ヒートマップ")
-                a_n_chart = gr.Image(type="pil", label="N スコア")
                 a_c_chart = gr.Image(type="pil", label="C スコア")
                 a_merge_chart = gr.Image(type="pil", label="合算グラフ")
 
@@ -187,17 +155,13 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                     a_target,
                     a_alpha,
                     a_gamma,
-                    a_text_n,
-                    a_pr,
                     a_text_c,
                     w_s,
-                    w_n,
                     w_c,
                 ],
                 outputs=[
                     a_s_chart,
                     a_s_heat,
-                    a_n_chart,
                     a_c_chart,
                     a_merge_chart,
                     a_summary,
@@ -212,15 +176,11 @@ with gr.Blocks(title="SNC — Character / NSFW Scanner") as demo:
                     a_target,
                     a_alpha,
                     a_gamma,
-                    a_text_n,
-                    a_pr,
                     a_text_c,
                     w_s,
-                    w_n,
                     w_c,
                     a_s_chart,
                     a_s_heat,
-                    a_n_chart,
                     a_c_chart,
                     a_merge_chart,
                     a_summary,
