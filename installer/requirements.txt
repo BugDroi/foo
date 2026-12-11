@@ -1,7 +1,7 @@
-# Prefer: python install.py   (or install.sh / install.bat)
-# This file lists non-torch deps; torch is chosen by the installer (GPU/CPU).
-# For manual pip install into an existing venv you can also use:
-#   pip install -r .requirements.txt
+# Prefer: python installer/install.py setup   (or installer/install.sh)
+# The canonical pinned list is installer/requirements.lock; this file lists the
+# non-torch dependencies for manual pip installs into an existing venv.
+# torch is installed separately by the installer (CPU/CUDA auto-detected).
 openai
 python-dotenv
 openai-clip

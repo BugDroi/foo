@@ -9,7 +9,7 @@ elif [[ -x venv/bin/python ]]; then
   PYTHON=venv/bin/python
 else
   echo "Python environment not found." >&2
-  echo "Set it up first: ./installer/prepare-runtime.sh venv" >&2
+  echo "Set it up first: ./installer/install.sh" >&2
   exit 1
 fi
 

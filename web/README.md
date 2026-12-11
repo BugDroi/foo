@@ -10,8 +10,8 @@ React + TypeScript frontend for the SC scanner. The Python evaluation logic stay
 cp .env.example .env
 # edit .env and set GEMINI_API_KEY=...
 
-# install Python deps if needed
-./installer/prepare-runtime.sh venv
+# install Python deps into venv (from installer/requirements.lock)
+./installer/install.sh
 
 # install frontend deps
 cd web
